@@ -66,6 +66,18 @@ class TestOrchestratorPipeline:
         mock_snap.assert_not_called()
         assert result.success
 
+    def test_dry_run_reports_critical_failure(self):
+        orch = OrchestratorAgent()
+        for agent in orch._agents:
+            agent.execute = MagicMock(return_value=_ok_report(agent.name))
+        orch._agents[0].execute = MagicMock(side_effect=RuntimeError("dry-run error"))
+        with patch("src.agents.orchestrator.update_state") as update:
+            report = orch.execute(_make_event(dry_run=True))
+        assert not report.success
+        assert report.details["dry_run"]
+        assert any("dry-run error" in msg for msg in report.details["reports"])
+        update.assert_not_called()
+
     def test_failure_triggers_rollback(self):
         orch = OrchestratorAgent()
         event = _make_event()

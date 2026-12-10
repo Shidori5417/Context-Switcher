@@ -84,6 +84,13 @@ class OrchestratorAgent(BaseAgent):
         if event.dry_run:
             reports = self._run_dry_run(event, on_progress)
             all_reports.extend(reports)
+            if any(not r.success and r.agent_name in self._critical_agents for r in reports):
+                return StatusReport(
+                    agent_name=self.name,
+                    success=False,
+                    message="Simülasyon başarısız — kritik adım tamamlanamadı.",
+                    details={"reports": [r.message for r in reports], "dry_run": True},
+                )
         else:
             for i, agent in enumerate(self._agents, 1):
                 if on_progress is not None:

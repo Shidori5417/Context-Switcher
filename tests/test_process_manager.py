@@ -7,7 +7,11 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from src.agents.process_manager import ProcessManagerAgent, _split_cmd
+from src.agents.process_manager import (
+    ProcessManagerAgent,
+    _split_cmd,
+    _split_cmd_windows,
+)
 from src.core.event_bus import SwitchEvent
 
 
@@ -118,6 +122,19 @@ class TestSuspendProcesses:
             _, report = agent.suspend_processes(["steam"])
         assert report.saved_memory_mb == pytest.approx(512.0, abs=1.0)
 
+    def test_duplicate_names_matching_same_process_suspended_once(self):
+        """["chrome", "chrome.exe"] aynı PID'e eşleşir; süreç yalnızca bir kez dondurulmalı."""
+        agent = ProcessManagerAgent()
+        chrome = _make_proc(7000, "chrome")
+
+        with patch.object(agent, "find_processes", return_value=[chrome]):
+            pids, report = agent.suspend_processes(["chrome", "chrome.exe"], dry_run=False)
+
+        chrome.suspend.assert_called_once()
+        assert pids == [7000]
+        assert len(report.suspended) == 1
+        assert [e["pid"] for e in agent._last_suspended_procs] == [7000]
+
 
 class TestResumeProcesses:
     def test_resume_suspended(self):
@@ -164,6 +181,48 @@ class TestStartProcesses:
             report = agent.start_processes(["nonexistent_app"])
         assert len(report.errors) == 1
 
+    def test_windows_missing_spaced_path_is_error_not_started(self):
+        """Boşluklu ve var olmayan yol, shell fallback'i ile sahte "started" dönmemeli."""
+        agent = ProcessManagerAgent()
+        cmd = '"C:\\Program Files\\Yok Boyle Bir\\app.exe" --arg'
+        with (
+            patch("src.agents.process_manager._is_windows", return_value=True),
+            patch("subprocess.Popen", side_effect=FileNotFoundError) as mock_popen,
+        ):
+            report = agent.start_processes([cmd])
+        assert len(report.started) == 0
+        assert len(report.errors) == 1
+        mock_popen.assert_called_once()  # shell=True ile yeniden denenmemeli
+        assert mock_popen.call_args.args[0] == [
+            "C:\\Program Files\\Yok Boyle Bir\\app.exe",
+            "--arg",
+        ]
+
+    def test_windows_unknown_command_does_not_fall_back_to_shell(self):
+        agent = ProcessManagerAgent()
+        with (
+            patch("src.agents.process_manager._is_windows", return_value=True),
+            patch("src.agents.process_manager.shutil.which", return_value=None),
+            patch("subprocess.Popen", side_effect=FileNotFoundError) as mock_popen,
+        ):
+            report = agent.start_processes(["olmayan_komut"])
+        assert len(report.errors) == 1
+        mock_popen.assert_called_once()
+
+    def test_windows_cmd_wrapper_still_falls_back_to_shell(self):
+        """'code' gibi PATH'te .cmd olarak çözülen komutlar için shell fallback korunur."""
+        agent = ProcessManagerAgent()
+        popen = MagicMock(side_effect=[FileNotFoundError, MagicMock()])
+        with (
+            patch("src.agents.process_manager._is_windows", return_value=True),
+            patch("src.agents.process_manager.shutil.which", return_value="C:\\bin\\code.cmd"),
+            patch("subprocess.Popen", popen),
+        ):
+            report = agent.start_processes(["code --wait"])
+        assert len(report.started) == 1
+        assert popen.call_count == 2
+        assert popen.call_args.kwargs.get("shell") is True
+
 
 class TestSplitCmd:
     @pytest.mark.skipif(os.name == "nt", reason="POSIX shlex kuralları")
@@ -177,6 +236,20 @@ class TestSplitCmd:
     @pytest.mark.skipif(os.name == "nt", reason="POSIX shlex kuralları")
     def test_plain_command(self):
         assert _split_cmd("code --wait") == ["code", "--wait"]
+
+    # Saf Windows ayrıştırıcısı her platformda test edilebilir
+    def test_windows_quoted_path_with_spaces_stays_one_argument(self):
+        cmd = '"C:\\Program Files\\Microsoft VS Code\\Code.exe" --new-window'
+        assert _split_cmd_windows(cmd) == [
+            "C:\\Program Files\\Microsoft VS Code\\Code.exe",
+            "--new-window",
+        ]
+
+    def test_windows_backslashes_are_preserved(self):
+        assert _split_cmd_windows(r"C:\tools\app.exe -x") == [r"C:\tools\app.exe", "-x"]
+
+    def test_windows_plain_command(self):
+        assert _split_cmd_windows("code --wait") == ["code", "--wait"]
 
 
 class TestExecute:

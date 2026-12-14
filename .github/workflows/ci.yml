@@ -9,6 +9,8 @@ on:
 jobs:
   build:
     runs-on: ${{ matrix.os }}
+    # Takılan bir test/adım runner'ı 6 saat tutmasın (varsayılan 360 dk)
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:

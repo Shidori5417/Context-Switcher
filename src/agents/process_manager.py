@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 from dataclasses import dataclass, field
@@ -41,15 +42,30 @@ _SYSTEM_PROCESS_NAMES = frozenset(
 )
 
 
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
+def _split_cmd_windows(cmd: str) -> list[str]:
+    """Windows komut satırını ayırır: tırnaklı boşluklu yollar tek argüman kalır.
+
+    ``shlex.split(posix=False)`` ters eğik çizgileri olduğu gibi bırakır ama
+    tırnakları token'da tutar; bu yüzden sarmalayan tırnaklar ayrıca soyulur.
+    """
+    parts = shlex.split(cmd, posix=False)
+    return [p[1:-1] if len(p) >= 2 and p[0] == p[-1] and p[0] in "\"'" else p for p in parts]
+
+
 def _split_cmd(cmd: str) -> list[str]:
     """Komut satırını argümanlara ayırır.
 
     POSIX'te shlex kullanılır, böylece tırnaklı boşluklu yollar
     ("/Applications/Visual Studio Code.app/...") tek argüman olarak kalır.
-    Windows'ta yol ayırıcılar ters eğik çizgi olduğundan eski ``str.split`` davranışı korunur.
+    Windows'ta yol ayırıcılar ters eğik çizgi olduğundan kaçış işlemeyen,
+    tırnak-farkında bir ayrıştırma kullanılır (``"C:\\Program Files\\X\\x.exe" --arg``).
     """
-    if os.name == "nt":
-        return cmd.split()
+    if _is_windows():
+        return _split_cmd_windows(cmd)
     return shlex.split(cmd)
 
 
@@ -184,6 +200,7 @@ class ProcessManagerAgent(BaseAgent):
         if not dry_run:
             self._last_suspended_procs = []
 
+        seen_pids: set[int] = set()
         for app_name in app_names:
             procs = self.find_processes(app_name)
             if not procs:
@@ -192,6 +209,10 @@ class ProcessManagerAgent(BaseAgent):
                 continue
 
             for proc in procs:
+                # ["chrome", "chrome.exe"] gibi aynı sürece eşleşen isimler tekrar işlenmesin
+                if proc.pid in seen_pids:
+                    continue
+                seen_pids.add(proc.pid)
                 action = self._suspend_one(proc, dry_run)
                 if action.action == "suspended":
                     suspended_pids.append(action.pid)
@@ -422,9 +443,12 @@ class ProcessManagerAgent(BaseAgent):
                     )
                 except FileNotFoundError:
                     if (
-                        os.name == "nt"
+                        _is_windows()
                         and not exe_name.endswith(".cmd")
                         and not exe_name.endswith(".exe")
+                        # Yalnızca PATH'te gerçekten çözülen komutlar için shell'e düş;
+                        # aksi halde var olmayan komut sahte "started" döndürürdü.
+                        and shutil.which(exe_name) is not None
                     ):
                         # 'code' Windows'ta 'code.cmd' dosyasıdır ve shell komutudur.
                         subprocess.Popen(
